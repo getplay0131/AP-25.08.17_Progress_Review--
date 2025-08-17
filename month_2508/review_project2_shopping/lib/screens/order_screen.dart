@@ -62,14 +62,18 @@ class _OrderScreenState extends State<OrderScreen> {
   }
 
   // ------------------------------ Price Calculation -----------------------
+  // 기존 구현된 Order.calculate 메서드를 재사용하여 중복 계산 로직 제거
   void _recalculate() {
     final userProv = Provider.of<UserProvider>(context, listen: false);
     final profile = userProv.profile;
+
+    // Order.calculate 헬퍼 메서드 활용 (중복 계산 로직 제거)
     final calc = Order.calculate(
       items: _items,
       discountRate: profile.discountRate,
       shippingFee: profile.shippingFee,
     );
+
     setState(() {
       _subtotal = calc['subtotal'];
       _discountValue = calc['discountValue'];

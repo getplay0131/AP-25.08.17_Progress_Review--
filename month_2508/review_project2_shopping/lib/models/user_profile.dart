@@ -1,93 +1,138 @@
 // ============================================================================
 // File: models/user_profile.dart
-// 역할(Role): 사용자 프로필 + 누적 결제 금액 기반 등급/할인/배송비 정책 데이터
-// 중요도(Importance): ★★★★☆ (주문 결제 금액 계산/등급 정책 핵심)
-// 흐름(Flow): 필드 -> tier/discount/shipping 계산 -> 직렬화 -> load/save
+// 역할(Role): 사용자 프로필 정보 및 등급별 혜택 계산 (할인율, 배송비, 등급 판정)
+// 중요도(Importance): ★★★★☆ (주문 시 할인/배송비 산정 및 개인화 서비스 기반)
+// 흐름(Flow): 필드 정의 -> 등급 산정(tierFromSpent) -> 혜택 계산(discount/shipping) -> 완성도 검증
 // 설계 메모:
-//   - 등급 임계값/할인율/배송비 하드코딩 (추후 원격 설정/서버 연동 가능)
-//   - isComplete 로 주문 시 필수 정보 검증 단순화
+//   - 3단계 등급 시스템: bronze(기본) -> silver(10만원) -> gold(50만원)
+//   - 누적 구매금액(totalSpent)로 등급 자동 판정 및 혜택 차등 적용
+//   - isComplete로 프로필 입력 완성도 검증 (주문 전 필수 정보 확인)
 // ============================================================================
 import 'dart:convert';
-import 'package:review_project2_shopping/utils/shared_prefs_util.dart';
 
-enum UserTier { bronze, silver, gold }
+// ========================================================================
+// 사용자 등급 열거형 (구매 금액 기반 3단계 등급 시스템)
+// ========================================================================
+enum UserTier {
+  bronze, // 기본 등급 (0~99,999원) - 할인 없음, 배송비 3,000원
+  silver, // 실버 등급 (100,000~499,999원) - 5% 할인, 배송비 2,000원
+  gold, // 골드 등급 (500,000원 이상) - 10% 할인, 무료배송
+}
 
 class UserProfile {
-  String? name; // 사용자 이름
-  String? phone; // 연락처
-  String? address; // 기본 배송지
-  int cumulativeSpent; // 누적 결제 금액
+  // ========================================================================
+  // 기본 프로필 정보 필드 (사용자 식별 및 배송 정보)
+  // ========================================================================
+  String? name; // 사용자 이름 (주문자 정보로 활용)
+  String? phone; // 연락처 (배송 연락용)
+  String? address; // 배송 주소 (주문 시 기본 주소로 사용)
+  int totalSpent; // 누적 구매 금액 (등급 산정 기준, 주문 완료 시마다 증가)
 
-  UserProfile({this.name, this.phone, this.address, this.cumulativeSpent = 0});
+  // ========================================================================
+  // 생성자: 기본값으로 빈 프로필 생성, totalSpent는 0으로 초기화
+  // ========================================================================
+  UserProfile({
+    this.name,
+    this.phone,
+    this.address,
+    this.totalSpent = 0, // 신규 사용자는 0원부터 시작
+  });
 
-  // 필수 필드 충족 여부
-  bool get isComplete =>
-      (name != null && name!.trim().isNotEmpty) &&
-      (phone != null && phone!.trim().isNotEmpty) &&
-      (address != null && address!.trim().isNotEmpty);
-
-  // 등급 산정 (임계값)
+  // ========================================================================
+  // 등급 판정 로직: 누적 구매금액 기반 자동 계산
+  // 비즈니스 규칙: 50만원 이상(골드) > 10만원 이상(실버) > 기본(브론즈)
+  // ========================================================================
   UserTier get tier {
-    if (cumulativeSpent >= 300000) return UserTier.gold;
-    if (cumulativeSpent >= 100000) return UserTier.silver;
-    return UserTier.bronze;
+    if (totalSpent >= 500000) return UserTier.gold; // 50만원 이상 → 골드
+    if (totalSpent >= 100000) return UserTier.silver; // 10만원 이상 → 실버
+    return UserTier.bronze; // 기본 → 브론즈
   }
 
-  // 등급별 할인율
+  // ========================================================================
+  // 등급별 할인율 계산 (0.0 ~ 1.0 범위의 비율)
+  // 주문 화면에서 할인 금액 계산 시 사용
+  // ========================================================================
   double get discountRate {
     switch (tier) {
-      case UserTier.gold:
-        return 0.10; // 10%
-      case UserTier.silver:
-        return 0.05; // 5%
       case UserTier.bronze:
-      default:
-        return 0.0; // 0%
+        return 0.0; // 할인 없음 (0%)
+      case UserTier.silver:
+        return 0.05; // 5% 할인
+      case UserTier.gold:
+        return 0.10; // 10% 할인
     }
   }
 
-  // 등급별 배송비
+  // ========================================================================
+  // 등급별 배송비 계산 (원 단위)
+  // 주문 화면에서 최종 결제 금액 계산 시 사용
+  // ========================================================================
   int get shippingFee {
     switch (tier) {
-      case UserTier.gold:
-        return 0;
-      case UserTier.silver:
-        return 2000;
       case UserTier.bronze:
-      default:
-        return 3000;
+        return 3000; // 기본 배송비 3,000원
+      case UserTier.silver:
+        return 2000; // 할인된 배송비 2,000원
+      case UserTier.gold:
+        return 0; // 무료배송
     }
   }
 
+  // ========================================================================
+  // 프로필 완성도 검증 (주문 전 필수 정보 확인)
+  // 결제 화면에서 프로필 입력 폼 표시 여부 결정에 사용
+  // ========================================================================
+  bool get isComplete =>
+      name?.trim().isNotEmpty == true && // 이름 필수
+      phone?.trim().isNotEmpty == true && // 전화번호 필수
+      address?.trim().isNotEmpty == true; // 주소 필수
+
+  // ========================================================================
+  // 누적 구매금액 증가 메서드 (주문 완료 시 호출)
+  // UserProvider에서 결제 완료 후 등급 업데이트를 위해 사용
+  // ========================================================================
+  void addSpent(int amount) {
+    if (amount > 0) {
+      // 양수인 경우만 추가 (환불 등은 별도 처리)
+      totalSpent += amount;
+      // 등급이 자동으로 재계산됨 (tier getter 호출 시)
+    }
+  }
+
+  // ========================================================================
+  // 부분 업데이트 메서드 (null 전달 시 기존 값 유지)
+  // 프로필 수정 화면에서 선택적 필드 업데이트에 사용
+  // ========================================================================
+  void updateProfile({String? newName, String? newPhone, String? newAddress}) {
+    if (newName != null) name = newName;
+    if (newPhone != null) phone = newPhone;
+    if (newAddress != null) address = newAddress;
+    // totalSpent는 별도 메서드로만 변경 가능 (데이터 무결성 보장)
+  }
+
+  // ========================================================================
+  // JSON 직렬화/역직렬화 (SharedPreferences 영속화용)
+  // UserProvider에서 앱 재시작 시 프로필 복원에 사용
+  // ========================================================================
   Map<String, dynamic> toJson() => {
     'name': name,
     'phone': phone,
     'address': address,
-    'cumulativeSpent': cumulativeSpent,
+    'totalSpent': totalSpent, // 등급 계산의 핵심 데이터
   };
 
   factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
     name: json['name'],
     phone: json['phone'],
     address: json['address'],
-    cumulativeSpent: json['cumulativeSpent'] ?? 0,
+    totalSpent: json['totalSpent'] ?? 0, // 기본값 0으로 안전 처리
   );
 
-  static const _storageKey = 'user_profile';
+  // ========================================================================
+  // 문자열 직렬화 래퍼 (SharedPreferences 저장용)
+  // ========================================================================
+  String toJsonString() => jsonEncode(toJson());
 
-  // 저장된 프로필 로드 (없으면 기본 인스턴스)
-  static Future<UserProfile> load() async {
-    final str = await SharedPrefsUtil.loadString(_storageKey);
-    final decoded = SharedPrefsUtil.decodeJson(str);
-    if (decoded is Map<String, dynamic>) {
-      return UserProfile.fromJson(decoded);
-    }
-    return UserProfile();
-  }
-
-  // 프로필 저장
-  static Future<void> save(UserProfile profile) async {
-    final encoded = jsonEncode(profile.toJson());
-    await SharedPrefsUtil.saveString(_storageKey, encoded);
-  }
+  factory UserProfile.fromJsonString(String jsonStr) =>
+      UserProfile.fromJson(jsonDecode(jsonStr));
 }
